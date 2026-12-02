@@ -1,5 +1,5 @@
 // Database connection.
-// On Railway, DATABASE_URL points at the Postgres service.
+// In production (Render), DATABASE_URL is the Neon Postgres connection string.
 // Locally, if DATABASE_URL is not set, we use an in-memory Postgres (pg-mem)
 // so the app runs with zero setup. In-memory data is lost on restart.
 
@@ -28,20 +28,33 @@ const SCHEMA = `
   ALTER TABLE admin_auth ADD COLUMN IF NOT EXISTS admin_code_fp TEXT;
 `;
 
+// A connection string pasted into a hosting dashboard often picks up a leading
+// space, a line break where the text wrapped, quotes, or a "DATABASE_URL=" prefix.
+// Any of those makes pg read it as a relative URL (host "base"), so keep only
+// the postgres:// URL itself.
+function cleanDatabaseUrl(raw) {
+  if (!raw) return '';
+  const compact = raw.replace(/\s+/g, '');
+  const match = compact.match(/postgres(?:ql)?:\/\/[^'"]+/);
+  return match ? match[0] : compact;
+}
+
 function createPool() {
-  if (process.env.DATABASE_URL) {
+  const databaseUrl = cleanDatabaseUrl(process.env.DATABASE_URL);
+  if (databaseUrl) {
     const { Pool } = require('pg');
-    // Railway's private network (*.railway.internal) and localhost don't use SSL;
-    // public Postgres URLs (e.g. Railway's TCP proxy) do.
-    const noSsl = /localhost|127\.0\.0\.1|\.railway\.internal/.test(process.env.DATABASE_URL);
+    // Localhost and Railway's private network (*.railway.internal) don't use SSL;
+    // hosted Postgres (Neon, Render, Railway's TCP proxy) does.
+    const noSsl = /localhost|127\.0\.0\.1|\.railway\.internal/.test(databaseUrl);
     return new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: databaseUrl,
       ssl: noSsl ? false : { rejectUnauthorized: false },
     });
   }
 
-  if (process.env.RAILWAY_ENVIRONMENT) {
-    throw new Error('DATABASE_URL is missing. In Railway, add the variable DATABASE_URL = ${{Postgres.DATABASE_URL}} to this service.');
+  // On a host, never fall back to the in-memory database: feedback would be lost on every restart.
+  if (process.env.RENDER || process.env.RAILWAY_ENVIRONMENT) {
+    throw new Error('DATABASE_URL is missing. Add it to the service environment (the Neon connection string).');
   }
 
   console.warn('DATABASE_URL not set: using in-memory database (data resets on restart).');
